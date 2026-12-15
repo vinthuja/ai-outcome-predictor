@@ -19,7 +19,7 @@ MAROON = "#7B1E3A"
 
 st.markdown(f"""
 <style>
-.card {{border-radius:14px;padding:18px 20px;margin-bottom:12px;background:#FFFFFF;
+.card {{border-radius:14px;padding:18px 20px;margin-bottom:12px;background:#FFFFFF;color:#2B2B2B;
         border:1px solid #E8DCD2;box-shadow:0 1px 3px rgba(0,0,0,.06);}}
 .badge {{display:inline-block;padding:4px 14px;border-radius:20px;color:white;font-weight:700;font-size:1.05rem;}}
 .title {{color:{MAROON};font-weight:700;font-size:1.15rem;margin-bottom:4px;}}
@@ -106,6 +106,28 @@ def result_card(k, p_low, bnd):
     st.progress(float(p_low))
 
 
+def form(name, **kw):
+    """st.form that does not submit when Enter is pressed (avoids half-filled submissions)."""
+    try:
+        return st.form(name, enter_to_submit=False, **kw)
+    except TypeError:
+        return st.form(name, **kw)
+
+
+def mark_input(col, label, key):
+    """Optional mark 0-100 as text (empty = not given). Returns (value or None, error or None)."""
+    txt = col.text_input(label, key=key, placeholder="e.g. 65 (leave empty if not done)")
+    if not txt.strip():
+        return None, None
+    try:
+        v = float(txt)
+    except ValueError:
+        return None, f"{label}: enter a number"
+    if not 0 <= v <= 100:
+        return None, f"{label}: must be between 0 and 100"
+    return v, None
+
+
 def to_excel(sheets):
     buf = io.BytesIO()
     with pd.ExcelWriter(buf, engine="openpyxl") as w:
@@ -117,6 +139,10 @@ def to_excel(sheets):
 # ---------------------------------------------------------------- pages
 def go(page):
     st.session_state.nav = page
+
+
+def back_button(key):
+    st.button("← Back to Home", key=f"back_{key}", on_click=go, args=("Home",))
 
 
 def page_home():
@@ -142,9 +168,10 @@ def page_home():
 
 
 def page_student():
+    back_button("stu")
     st.header("🎓 Check your learning outcome")
     st.caption("Your answers are not saved.")
-    with st.form("student_form"):
+    with form("student_form"):
         answers = {}
         for title, cols in GROUPS:
             st.subheader(title)
@@ -192,9 +219,11 @@ def page_student():
     })
     st.dataframe(comp, hide_index=True, use_container_width=True)
     st.caption("In our study, using AI was linked with higher immediate improvement but lower retention later.")
+    st.button("↺ Start again", on_click=lambda: st.session_state.pop("student", None))
 
 
 def page_teacher():
+    back_button("tea")
     st.header("👩‍🏫 Teacher dashboard")
     if "class_df" not in st.session_state:
         st.session_state.class_df = pd.DataFrame()
@@ -205,7 +234,7 @@ def page_teacher():
 
     with t_add:
         st.caption("Fill in one student at a time, like a Google Form. Marks can be left empty and added later.")
-        with st.form("add_form", clear_on_submit=True):
+        with form("add_form", clear_on_submit=True):
             a, b = st.columns(2)
             sid = a.text_input("Student ID")
             name = b.text_input("Student name (optional)")
@@ -216,12 +245,15 @@ def page_teacher():
                     rec[c] = widget(c, "tea")
             st.markdown("**Test marks (optional)**")
             m1, m2, m3 = st.columns(3)
-            pre = m1.number_input("Pre-Test", min_value=0.0, max_value=100.0, value=None)
-            perf = m2.number_input("Performance Test", min_value=0.0, max_value=100.0, value=None)
-            ret = m3.number_input("Retention Test", min_value=0.0, max_value=100.0, value=None)
+            pre, e1 = mark_input(m1, "Pre-Test", "m_pre")
+            perf, e2 = mark_input(m2, "Performance Test", "m_perf")
+            ret, e3 = mark_input(m3, "Retention Test", "m_ret")
             if st.form_submit_button("Add student", type="primary"):
-                if not sid:
+                errs = [e for e in (e1, e2, e3) if e]
+                if not sid.strip():
                     st.warning("Please enter a Student ID.")
+                elif errs:
+                    st.warning("Please correct: " + "; ".join(errs))
                 else:
                     new = {"Student_ID": sid, "Student_Name": name, **rec,
                            "Pre_Test (optional)": pre, "Performance_Test (optional)": perf,
@@ -245,6 +277,12 @@ def page_teacher():
         up = st.file_uploader("Upload the filled template", type=["xlsx"])
         if up is not None:
             data = pd.read_excel(up, sheet_name=0)
+            missing_all = [c for c in INPUTS if c not in data]
+            if len(missing_all) == len(INPUTS):
+                st.error("This file does not contain the student answers. Upload the filled **template**, "
+                         "the **class list** or the **class report** downloaded from this page.")
+                st.stop()
+            data = data[[c for c in tmpl_cols if c in data]]     # ignore prediction / extra columns
             problems = core.validate(data, CFG)
             if problems:
                 st.error("Please fix these problems and upload again:\n\n" + "\n".join(f"- {p}" for p in problems))
@@ -317,7 +355,7 @@ def page_teacher():
                     agree = (pred.loc[m, f"{k}_band"] == actual.loc[m, f"{k}_actual"]).mean()
                     st.markdown(f"- {core.TASK_NAMES[k]}: {m.sum()} students, prediction matched the actual class for **{agree:.0%}**")
 
-        report = table.copy()
+        report = pd.concat([d[[c for c in tmpl_cols if c in d]], pred, actual], axis=1)
         for k in ["rc", "pi"]:
             report[f"{k}_reasons"] = [" | ".join(core.reason_text(r) for r in core.explain(d.loc[[i]], k, CFG, MODELS)) for i in d.index]
             report[f"{k}_suggestions"] = [" | ".join(core.suggestions(k, pred.loc[i, f"{k}_band"],
@@ -328,6 +366,7 @@ def page_teacher():
 
 
 def page_about():
+    back_button("about")
     st.header("📊 About the models")
     rows = []
     for k, t in CFG["tasks"].items():
